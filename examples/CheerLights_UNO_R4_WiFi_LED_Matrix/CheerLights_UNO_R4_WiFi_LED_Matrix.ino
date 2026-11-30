@@ -1,47 +1,29 @@
 /*
-'CheerLights_UNO_R4_WiFi_LED_Matrix' example demonstrates how to use the CheerLights Arduino library to fetch and display the current CheerLights color on an LED matrix on the Arduino Uno R4 WiFi.
+'CheerLights_UNO_R4_WiFi_LED_Matrix' scrolls the current CheerLights color name across the 12 by 8 LED matrix
+on the Arduino UNO R4 WiFi, in CheerLights Pixel, the CheerLights 5 by 7 pixel font.
+
+Put your Wi-Fi name and password in secrets.h.
+cheerlights_pixel.h is CheerLights Pixel 1.0.0 (https://github.com/cheerlights/cheerlights-pixel-font),
+under the SIL Open Font License 1.1.
 
 To join the CheerLights community, visit https://cheerlights.com.
 */
 
-// Include the correct WiFi library based on the board
-#if defined(ESP8266)
-  #include <ESP8266WiFi.h>
-#elif defined(ESP32)
-  #include <WiFi.h>
-#elif defined(ARDUINO_SAMD_MKR1000)
-  // For Arduino MKR1000 using WiFi101 library
-  #include <WiFi101.h>
-#elif defined(ARDUINO_SAMD_MKRWIFI1010)
-  // For Arduino MKR WiFi 1010 using WiFiNINA library
-  #include <WiFiNINA.h>
-#elif defined(ARDUINO_AVR_UNO_WIFI_REV2)
-  // For Arduino Uno WiFi Rev2
-  #include <WiFiNINA.h>
-#elif defined(ARDUINO_ARCH_SAMD)
-  // For other SAMD boards
-  #include <WiFiNINA.h>
-#else
-  #include <WiFi.h>
-#endif
-
-// Include the CheerLights library and instantiate the CheerLights object
 #include <CheerLights.h>
-CheerLights CheerLights;
-
-// Include the secrets file that contains the WiFi credentials
+#include "Arduino_LED_Matrix.h"
+#include "cheerlights_pixel.h"
 #include "secrets.h"
 
-unsigned long previousMillis = 0;
-const long updateInterval = 15000;
-
-// Include the ArduinoGraphics library and the Arduino LED Matrix library
-#include "ArduinoGraphics.h"
-#include "Arduino_LED_Matrix.h"
-
+CheerLights CheerLights;
 ArduinoLEDMatrix matrix;
 
-byte cheerLightsIcon[8][12] = {
+const int WIDTH = 12;
+const int HEIGHT = 8;
+const unsigned long UPDATE_INTERVAL_MS = 15000;  // how often to ask for the current color
+const unsigned long SCROLL_STEP_MS = 80;         // one column every 80 ms
+
+// Shown while the board connects to Wi-Fi.
+byte cheerLightsIcon[HEIGHT][WIDTH] = {
   { 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0 },
   { 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0 },
   { 1, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1 },
@@ -52,54 +34,80 @@ byte cheerLightsIcon[8][12] = {
   { 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0 }
 };
 
-String currentColorName = "";
-String text = "";
+uint8_t frame[HEIGHT][WIDTH];
+uint8_t columns[200];  // the laid-out text, one byte per column, bit 0 the top row
+int columnCount = 0;
+int offset = -WIDTH;   // the text's first column starts just off the right edge
+char shownName[32] = "";
+char nextName[32] = "";
+unsigned long lastUpdate = 0;
+unsigned long lastStep = 0;
+
+// Turn UTF-8 text into columns of pixels, with one dark column between letters.
+void layOut(const char* text) {
+  columnCount = 0;
+  int joins = 0;
+  for (const char* p = text; *p;) {
+    cl_pixel_glyph glyph;
+    uint32_t code = cl_pixel_next(&p);
+    if (cl_pixel_ignored(code)) continue;
+    if (!cl_pixel_find(code, &glyph) && !cl_pixel_find('?', &glyph)) continue;
+    int join = glyph.flags & CL_PIXEL_JOIN;
+    if (columnCount && !(joins && join) && columnCount < (int)sizeof columns) columns[columnCount++] = 0;
+    for (uint8_t x = 0; x < glyph.width && columnCount < (int)sizeof columns; x++) {
+      columns[columnCount++] = cl_pixel_column(&glyph, x);
+    }
+    joins = join;
+  }
+}
+
+void drawFrame() {
+  for (int x = 0; x < WIDTH; x++) {
+    int c = offset + x;
+    uint8_t bits = (c >= 0 && c < columnCount) ? columns[c] : 0;
+    for (int y = 0; y < HEIGHT; y++) frame[y][x] = bits >> y & 1;
+  }
+  matrix.renderBitmap(frame, HEIGHT, WIDTH);
+}
+
+void updateColor() {
+  CheerLights.getCurrentColor();
+  const char* name = CheerLights.currentColorName();
+  if (strcmp(name, nextName) != 0) {
+    strncpy(nextName, name, sizeof nextName - 1);
+    Serial.print("CheerLights: ");
+    Serial.println(nextName);
+  }
+}
 
 void setup() {
-  // Initialize serial communication
   Serial.begin(115200);
-
-  // Initialize the LED matrix
   matrix.begin();
+  matrix.renderBitmap(cheerLightsIcon, HEIGHT, WIDTH);
 
-  // Initialize the CheerLights library and connect to the WiFi network
   CheerLights.begin(SECRET_SSID, SECRET_PASSWORD);
-
-  // Get the current CheerLights color and update the text
-  CheerLights.getCurrentColor();
-  currentColorName = CheerLights.currentColorName();
-  text = "     Connecting to CheerLights     ";
-
-  // Display the CheerLights icon for 5 seconds
-  matrix.renderBitmap(cheerLightsIcon, 8, 12);
-  delay(5000);
+  updateColor();
+  lastUpdate = millis();
 }
 
 void loop() {
-  unsigned long currentMillis = millis();
+  unsigned long now = millis();
 
-  // Update the CheerLights color every updateInterval milliseconds
-  if (currentMillis - previousMillis >= updateInterval) {
-    previousMillis = currentMillis;
-
-    // Get the current CheerLights color and update the text if it has changed
-    CheerLights.getCurrentColor();
-
-    if (CheerLights.hasColorChanged()) {
-      currentColorName = CheerLights.currentColorName();
-      text = "    CheerLights: " + currentColorName + "    ";
-      Serial.print("CheerLights: ");
-      Serial.println(currentColorName);
-    }
+  if (now - lastUpdate >= UPDATE_INTERVAL_MS) {
+    lastUpdate = now;
+    updateColor();
   }
 
-  // Display the scrolling text with the current CheerLights color
-  matrix.beginDraw();
-  matrix.stroke(0xFFFFFFFF);
-  matrix.textScrollSpeed(50);
-  matrix.textFont(Font_5x7);
-  matrix.beginText(0, 1, 0xFFFFFF);
-  matrix.println(text.c_str());
-  matrix.endText(SCROLL_LEFT);
-  matrix.endDraw();
+  if (now - lastStep >= SCROLL_STEP_MS) {
+    lastStep = now;
+    // A new color takes over when the current name has scrolled off, so the text never jumps.
+    if (offset == -WIDTH && strcmp(shownName, nextName) != 0) {
+      strncpy(shownName, nextName, sizeof shownName - 1);
+      layOut(shownName);
+    }
+    if (columnCount == 0) return;  // no color yet: the icon stays up
+    drawFrame();
+    offset++;
+    if (offset >= columnCount) offset = -WIDTH;
+  }
 }
